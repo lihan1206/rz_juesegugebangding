@@ -1,0 +1,112 @@
+version: "3.9"
+
+services:
+  # ─────────── 数据库 ───────────
+  db:
+    image: postgres:15-alpine
+    container_name: jsgb_db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-jsgb}
+      POSTGRES_USER: ${POSTGRES_USER:-jsgb_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-jsgb_pass}
+    volumes:
+      - db_data:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-jsgb_user} -d ${POSTGRES_DB:-jsgb}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - jsgb_net
+
+  # ─────────── Redis（Celery Broker）───────────
+  redis:
+    image: redis:7-alpine
+    container_name: jsgb_redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - jsgb_net
+
+  # ─────────── 后端 API ───────────
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: jsgb_backend
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-jsgb_user}:${POSTGRES_PASSWORD:-jsgb_pass}@db:5432/${POSTGRES_DB:-jsgb}
+      REDIS_URL: redis://redis:6379/0
+      UPLOAD_DIR: /app/uploads
+      OUTPUT_DIR: /app/outputs
+    volumes:
+      - upload_data:/app/uploads
+      - output_data:/app/outputs
+    ports:
+      - "8800:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - jsgb_net
+
+  # ─────────── Celery Worker ───────────
+  worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: jsgb_worker
+    restart: unless-stopped
+    command: celery -A app.worker.celery_app worker --loglevel=info --concurrency=2
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-jsgb_user}:${POSTGRES_PASSWORD:-jsgb_pass}@db:5432/${POSTGRES_DB:-jsgb}
+      REDIS_URL: redis://redis:6379/0
+      UPLOAD_DIR: /app/uploads
+      OUTPUT_DIR: /app/outputs
+    volumes:
+      - upload_data:/app/uploads
+      - output_data:/app/outputs
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - jsgb_net
+
+  # ─────────── 前端（Nginx）───────────
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: jsgb_frontend
+    restart: unless-stopped
+    ports:
+      - "3300:80"
+    depends_on:
+      - backend
+    networks:
+      - jsgb_net
+
+volumes:
+  db_data:
+  upload_data:
+  output_data:
+
+networks:
+  jsgb_net:
+    driver: bridge
